@@ -20,6 +20,8 @@
 #include <QEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QtMath>
+#include <cmath>
 #include <QPixmap>
 #include <QPlatformSurfaceEvent>
 #include <QTextStream>
@@ -179,65 +181,36 @@ bool ShadowHelper::eventFilter(QObject *object, QEvent *event)
 //_______________________________________________________
 TileSet ShadowHelper::shadowTiles(QWidget *widget)
 {
-    CompositeShadowParams params = lookupShadowParams(StyleConfigData::shadowSize());
-
-    if (params.isNone()) {
+    if (lookupShadowParams(StyleConfigData::shadowSize()).isNone()) {
         return TileSet();
     } else if (_shadowTiles.isValid()) {
         return _shadowTiles;
     }
 
     const qreal dpr = devicePixelRatio(widget);
-    params *= dpr;
+    const int pad = qRound(10 * dpr);
+    const qreal radius = 6 * dpr;
+    const int corner = pad + qCeil(radius);
+    const int side = 2 * corner + 1;
+    const qreal half = side / 2.0 - pad;
 
-    auto withOpacity = [](const QColor &color, qreal opacity) -> QColor {
-        QColor c(color);
-        c.setAlphaF(opacity);
-        return c;
-    };
+    QImage image(side, side, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            // distance signée au bord du menu (rectangle arrondi)
+            const qreal dx = qAbs(x + 0.5 - side / 2.0) - (half - radius);
+            const qreal dy = qAbs(y + 0.5 - side / 2.0) - (half - radius);
+            const qreal distance = std::hypot(qMax(dx, 0.0), qMax(dy, 0.0)) + qMin(qMax(dx, dy), 0.0) - radius;
+            const qreal outside = qBound(0.0, distance + 0.5, 1.0);
+            const qreal t = qBound(0.0, distance / pad, 1.0);
+            const qreal alpha = t < 0.33 ? 0.2 - 0.1 * t / 0.33
+                : t < 0.5 ? 0.1 - 0.05 * (t - 0.33) / 0.17
+                : 0.05 * (1.0 - t) / 0.5;
+            image.setPixel(x, y, qRgba(0, 0, 0, qRound(255 * alpha * outside)));
+        }
+    }
 
-    const QColor color = StyleConfigData::shadowColor();
-    const qreal strength = static_cast<qreal>(StyleConfigData::shadowStrength()) / 255.0;
-
-    const QSize boxSize =
-        BoxShadowRenderer::calculateMinimumBoxSize(params.shadow1.radius).expandedTo(BoxShadowRenderer::calculateMinimumBoxSize(params.shadow2.radius));
-
-    const qreal frameRadius = _helper->frameRadius();
-
-    BoxShadowRenderer shadowRenderer;
-    shadowRenderer.setBorderRadius(frameRadius);
-    shadowRenderer.setBoxSize(boxSize);
-
-    shadowRenderer.addShadow(params.shadow1.offset, params.shadow1.radius, withOpacity(color, params.shadow1.opacity * strength));
-    shadowRenderer.addShadow(params.shadow2.offset, params.shadow2.radius, withOpacity(color, params.shadow2.opacity * strength));
-
-    QImage shadowTexture = shadowRenderer.render();
-
-    const QRect outerRect(QPoint(0, 0), shadowTexture.size());
-
-    QRect boxRect(QPoint(0, 0), boxSize);
-    boxRect.moveCenter(outerRect.center());
-
-    // Mask out inner rect.
-    QPainter painter(&shadowTexture);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    const QMargins margins = QMargins(boxRect.left() - outerRect.left() - Metrics::Shadow_Overlap - params.offset.x(),
-                                      boxRect.top() - outerRect.top() - Metrics::Shadow_Overlap - params.offset.y(),
-                                      outerRect.right() - boxRect.right() - Metrics::Shadow_Overlap + params.offset.x(),
-                                      outerRect.bottom() - boxRect.bottom() - Metrics::Shadow_Overlap + params.offset.y());
-
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(Qt::black);
-    painter.setCompositionMode(QPainter::CompositionMode_DestinationOut);
-    painter.drawRoundedRect(outerRect - margins, frameRadius, frameRadius);
-
-    // We're done.
-    painter.end();
-
-    const QPoint innerRectTopLeft = outerRect.center();
-    _shadowTiles = TileSet(QPixmap::fromImage(std::move(shadowTexture)), innerRectTopLeft.x(), innerRectTopLeft.y(), 1, 1);
-
+    _shadowTiles = TileSet(QPixmap::fromImage(std::move(image)), corner, corner, 1, 1);
     return _shadowTiles;
 }
 
@@ -404,47 +377,11 @@ void ShadowHelper::installShadows(QWidget *widget)
 //_______________________________________________________
 QMargins ShadowHelper::shadowMargins(QWidget *widget) const
 {
-    CompositeShadowParams params = lookupShadowParams(StyleConfigData::shadowSize());
-    if (params.isNone()) {
+    if (lookupShadowParams(StyleConfigData::shadowSize()).isNone()) {
         return QMargins();
     }
-    qreal dpr = devicePixelRatio(widget);
-    params *= dpr;
-
-    const QSize boxSize =
-        BoxShadowRenderer::calculateMinimumBoxSize(params.shadow1.radius).expandedTo(BoxShadowRenderer::calculateMinimumBoxSize(params.shadow2.radius));
-
-    const QSizeF shadowSize = BoxShadowRenderer::calculateMinimumShadowTextureSize(boxSize, params.shadow1.radius, params.shadow1.offset)
-                                  .expandedTo(BoxShadowRenderer::calculateMinimumShadowTextureSize(boxSize, params.shadow2.radius, params.shadow2.offset));
-
-    const QRectF shadowRect(QPoint(0, 0), shadowSize);
-
-    QRectF boxRect(QPoint(0, 0), boxSize);
-    boxRect.moveCenter(shadowRect.center());
-
-    QMarginsF margins(boxRect.left() - shadowRect.left() - Metrics::Shadow_Overlap - params.offset.x(),
-                      boxRect.top() - shadowRect.top() - Metrics::Shadow_Overlap - params.offset.y(),
-                      shadowRect.right() - boxRect.right() - Metrics::Shadow_Overlap + params.offset.x(),
-                      shadowRect.bottom() - boxRect.bottom() - Metrics::Shadow_Overlap + params.offset.y());
-
-    if (widget->inherits("QBalloonTip")) {
-        // Balloon tip needs special margins to deal with the arrow.
-        int top = widget->contentsMargins().top();
-        int bottom = widget->contentsMargins().bottom();
-
-        // Need to decrement default size further due to extra hard coded round corner.
-        margins -= 1;
-
-        // Arrow can be either to the top or the bottom. Adjust margins accordingly.
-        const int diff = qAbs(top - bottom);
-        if (top > bottom) {
-            margins.setTop(margins.top() - diff);
-        } else {
-            margins.setBottom(margins.bottom() - diff);
-        }
-    }
-
-    return margins.toMargins();
+    const int pad = qRound(10 * devicePixelRatio(widget));
+    return QMargins(pad, pad, pad, pad);
 }
 
 //_______________________________________________________

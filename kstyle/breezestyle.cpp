@@ -1,3 +1,9 @@
+#include <QAction>
+#include <QMenu>
+#include <QScreen>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTimer>
 /* SPDX-FileCopyrightText: 2014 Hugo Pereira Da Costa <hugo.pereira@free.fr>
  * SPDX-FileCopyrightText: 2016 The Qt Company Ltd.
  * SPDX-FileCopyrightText: 2021 Noah Davis <noahadvs@gmail.com>
@@ -252,6 +258,117 @@ ToolButtonMenuArrowStyle toolButtonMenuArrowStyle(const QStyleOption *option)
 
 namespace Breeze
 {
+
+// Ajuste la hauteur d'un menu à son contenu, à la hausse comme à la baisse
+// (le menu global réutilise sa fenêtre d'un menu à l'autre)
+class CustomArchMenuFit : public QObject
+{
+public:
+    using QObject::QObject;
+
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Show:
+        case QEvent::Resize:
+        case QEvent::ActionAdded:
+        case QEvent::ActionChanged:
+        case QEvent::ActionRemoved:
+            if (auto menu = qobject_cast<QMenu *>(object)) {
+                QTimer::singleShot(0, menu, [menu] {
+                    fit(menu);
+                });
+            }
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+    static void fit(QMenu *menu)
+    {
+        if (!menu->isVisible()) {
+            return;
+        }
+        int bottom = 0;
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            bottom = qMax(bottom, menu->actionGeometry(action).bottom() + 1);
+        }
+        // jamais de taille minimale imposée : elle restait au menu suivant.
+        // Largeur aussi : le menu global s'ouvre avant d'avoir reçu ses entrées
+        const QSize hint = menu->sizeHint();
+        const QSize needed(hint.width(),
+                           qMax(bottom + menu->style()->pixelMetric(QStyle::PM_MenuVMargin, nullptr, menu), hint.height()));
+        if (bottom > 0 && needed != menu->size() && needed.height() <= menu->screen()->availableGeometry().height()) {
+            menu->resize(needed);
+        }
+    }
+};
+
+// Konsole place son bouton « + » à gauche des onglets : on le met après le dernier
+class CustomArchTabPlus : public QObject
+{
+public:
+    explicit CustomArchTabPlus(QTabWidget *tabs)
+        : QObject(tabs)
+        , m_tabs(tabs)
+    {
+        tabs->installEventFilter(this);
+    }
+
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Show:
+        case QEvent::Resize:
+        case QEvent::Move:
+        case QEvent::LayoutRequest:
+        case QEvent::Paint:
+            if (!m_pending) {
+                m_pending = true;
+                QTimer::singleShot(0, this, [this] {
+                    m_pending = false;
+                    place();
+                });
+            }
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+    void place()
+    {
+        QWidget *plus = m_tabs->cornerWidget(Qt::TopLeftCorner);
+        QTabBar *bar = m_tabs->findChild<QTabBar *>(QString(), Qt::FindDirectChildrenOnly);
+        if (!plus || !bar || !plus->isVisible() || !bar->count()) {
+            return;
+        }
+        if (bar != m_bar) {
+            m_bar = bar;
+            bar->installEventFilter(this);
+            plus->installEventFilter(this);
+        }
+        if (bar->x() != 0) {
+            bar->move(0, bar->y());
+        }
+        const QPoint target(qMin(bar->tabRect(bar->count() - 1).right() + 5, bar->width()),
+                            bar->y() + (bar->height() - plus->height()) / 2);
+        if (plus->pos() != target) {
+            plus->move(target);
+        }
+        plus->raise();
+    }
+
+private:
+    QTabWidget *const m_tabs;
+    QTabBar *m_bar = nullptr;
+    bool m_pending = false;
+};
+
 //______________________________________________________________
 Style::Style()
     : _helper(std::make_shared<Helper>(StyleConfigData::self()->sharedConfig()))
@@ -320,6 +437,12 @@ void Style::polish(QWidget *widget)
 {
     if (!widget) {
         return;
+    }
+
+    // custom-arch : onglets de Konsole
+    if (widget->inherits("Konsole::TabbedViewContainer") && !widget->property("_customarch_plus").toBool()) {
+        widget->setProperty("_customarch_plus", true);
+        new CustomArchTabPlus(static_cast<QTabWidget *>(widget));
     }
 
     // register widget to animations
@@ -416,6 +539,10 @@ void Style::polish(QWidget *widget)
 
     } else if (qobject_cast<QMenu *>(widget)) {
         setTranslucentBackground(widget);
+        if (!widget->property("_customarch_fit").toBool()) {
+            widget->setProperty("_customarch_fit", true);
+            widget->installEventFilter(new CustomArchMenuFit(widget));
+        }
 
         if (_helper->hasAlphaChannel(widget) && StyleConfigData::menuOpacity() < 100) {
             _blurHelper->registerWidget(widget->window());
@@ -4077,7 +4204,18 @@ bool Style::drawFrameLineEditPrimitive(const QStyleOption *option, QPainter *pai
         const auto &background = palette.color(QPalette::Base);
         const auto outline(hasHighlightNeutral(widget, option, mouseOver, hasFocus) ? _helper->neutralText(palette).lighter(mouseOver || hasFocus ? 150 : 100)
                                                                                     : _helper->frameOutlineColor(palette, mouseOver, hasFocus, opacity, mode));
-        _helper->renderFrame(painter, rect, background, outline);
+        Q_UNUSED(outline)
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        QColor border(palette.color(QPalette::WindowText));
+        border.setAlphaF(0.18);
+        if (hasFocus) {
+            border = palette.color(QPalette::Highlight);
+        }
+        painter->setPen(QPen(border, 1));
+        painter->setBrush(background);
+        painter->drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        painter->restore();
     }
 
     return true;
@@ -4705,7 +4843,7 @@ bool Style::drawPanelMenuPrimitive(const QStyleOption *option, QPainter *painter
     const auto &palette(option->palette);
     const bool hasAlpha(_helper->hasAlphaChannel(widget));
     const auto seamlessEdges = _helper->menuSeamlessEdges(widget);
-    auto background(_helper->frameBackgroundColor(palette));
+    auto background(palette.color(QPalette::Window));
     auto outline(_helper->frameOutlineColor(palette));
 
     painter->save();
@@ -5975,8 +6113,7 @@ bool Style::drawMenuItemControl(const QStyleOption *option, QPainter *painter, c
 
     // deal with separators
     if (menuItemOption->menuItemType == QStyleOptionMenuItem::Separator) {
-        auto contentsRect = rect.adjusted(Metrics::MenuItem_MarginWidth, 0,
-                                         -Metrics::MenuItem_MarginWidth, 0);
+        auto contentsRect = rect;
         QColor separatorColor;
         if (StyleConfigData::menuOpacity() < 100) {
             separatorColor = _helper->alphaColor(palette.color(QPalette::WindowText), _helper->frameIntensityBias());
@@ -6018,35 +6155,15 @@ bool Style::drawMenuItemControl(const QStyleOption *option, QPainter *painter, c
     }
 
     // render hover and focus
-    if (useStrongFocus && (selected || sunken)) {
-        auto color = _helper->focusColor(palette);
-        // When clicking, use the same background color
-        auto outlineColor = color;
-        if (!sunken) {
-            // If not clicking, use the alphaColor
-            color = _helper->alphaColor(color, Metrics::Blend_Value);
-            outlineColor = _helper->focusOutlineColor(palette);
-        }
-
-        Sides sides;
-        if (!menuItemOption->menuRect.isNull()) {
-            const auto seamlessEdges = _helper->menuSeamlessEdges(widget);
-
-            if (rect.top() <= menuItemOption->menuRect.top() && !seamlessEdges.testFlag(Qt::TopEdge)) {
-                sides |= SideTop;
-            }
-            if (rect.bottom() >= menuItemOption->menuRect.bottom() && !seamlessEdges.testFlag(Qt::BottomEdge)) {
-                sides |= SideBottom;
-            }
-            if (rect.left() <= menuItemOption->menuRect.left() && !seamlessEdges.testFlag(Qt::LeftEdge)) {
-                sides |= SideLeft;
-            }
-            if (rect.right() >= menuItemOption->menuRect.right() && !seamlessEdges.testFlag(Qt::RightEdge)) {
-                sides |= SideRight;
-            }
-        }
-
-        _helper->renderFocusRect(painter, rect, color, outlineColor, SideTop | SideBottom | SideLeft | SideRight);
+    if (selected || sunken) {
+        QColor hover(palette.color(QPalette::WindowText));
+        hover.setAlphaF(sunken ? 0.06 : 0.09);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(hover);
+        painter->drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), 4, 4);
+        painter->restore();
     }
 
     // get rect available for contents
@@ -6061,7 +6178,7 @@ bool Style::drawMenuItemControl(const QStyleOption *option, QPainter *painter, c
                              contentsRect.top() + (contentsRect.height() - Metrics::CheckBox_Size) / 2,
                              Metrics::CheckBox_Size,
                              Metrics::CheckBox_Size);
-        contentsRect.setLeft(checkBoxRect.right() + (Metrics::MenuItem_TextLeftMargin));
+        contentsRect.setLeft(checkBoxRect.right() + Metrics::MenuItem_ItemSpacing);
     }
 
     // render checkbox indicator
@@ -6134,7 +6251,7 @@ bool Style::drawMenuItemControl(const QStyleOption *option, QPainter *painter, c
         const ArrowOrientation orientation(reverseLayout ? ArrowLeft : ArrowRight);
 
         // color
-        const QColor arrowColor = _helper->arrowColor(palette, sunken ? QPalette::HighlightedText : QPalette::WindowText);
+        const QColor arrowColor = _helper->arrowColor(palette, QPalette::WindowText);
 
         // render
         _helper->renderArrow(painter, arrowRect, arrowColor, orientation);
@@ -6145,14 +6262,14 @@ bool Style::drawMenuItemControl(const QStyleOption *option, QPainter *painter, c
     if (!menuItemOption->text.isEmpty()) {
         // adjust textRect
         QString text = menuItemOption->text;
-        textRect = centerRect(textRect, textRect.width(), option->fontMetrics.size(_mnemonics->textFlags(), text).height());
+        textRect.translate(0, -1);
         textRect = visualRect(option, textRect);
 
         // set font
         painter->setFont(menuItemOption->font);
 
         // color role
-        QPalette::ColorRole role = sunken ? QPalette::HighlightedText : QPalette::WindowText;
+        QPalette::ColorRole role = QPalette::WindowText;
 
         // locate accelerator and render
         const int tabPosition(text.indexOf(QLatin1Char('\t')));

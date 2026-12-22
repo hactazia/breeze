@@ -20,6 +20,25 @@ using KDecoration3::ColorGroup;
 using KDecoration3::ColorRole;
 using KDecoration3::DecorationButtonType;
 
+namespace
+{
+QColor customArchColor(DecorationButtonType type)
+{
+    switch (type) {
+    case DecorationButtonType::Close: return QColor("#e5484d");
+    case DecorationButtonType::Maximize: return QColor("#30a46c");
+    case DecorationButtonType::Minimize: return QColor("#f5a623");
+    case DecorationButtonType::OnAllDesktops: return QColor("#3b82f6");
+    case DecorationButtonType::KeepAbove: return QColor("#8e4ec6");
+    case DecorationButtonType::KeepBelow: return QColor("#12a594");
+    case DecorationButtonType::Shade: return QColor("#f76b15");
+    case DecorationButtonType::ContextHelp: return QColor("#00a2c7");
+    case DecorationButtonType::ApplicationMenu: return QColor("#8b8d98");
+    default: return QColor(); // icône de l'application, espaces
+    }
+}
+}
+
 //__________________________________________________________________
 Button::Button(DecorationButtonType type, Decoration *decoration, QObject *parent)
     : DecorationButton(type, decoration, parent)
@@ -158,7 +177,14 @@ void Button::drawIcon(QPainter *painter) const
     if (backgroundColor.isValid()) {
         painter->setPen(Qt::NoPen);
         painter->setBrush(backgroundColor);
-        painter->drawEllipse(QRectF(0, 0, 18, 18));
+        painter->drawEllipse(QRectF(1.8, 1.8, 14.4, 14.4));
+    }
+
+    const bool colored = customArchColor(type()).isValid();
+    if (colored) {
+        painter->translate(9, 9);
+        painter->scale(0.6, 0.6);
+        painter->translate(-9, -9);
     }
 
     // render mark
@@ -168,7 +194,7 @@ void Button::drawIcon(QPainter *painter) const
         QPen pen(foregroundColor);
         pen.setCapStyle(Qt::RoundCap);
         pen.setJoinStyle(Qt::MiterJoin);
-        pen.setWidthF(PenWidth::Symbol * qMax((qreal)1.0, 20 / width));
+        pen.setWidthF(PenWidth::Symbol * qMax((qreal)1.0, 20 / width) * (colored ? 1.4 : 1.0));
 
         painter->setPen(pen);
         painter->setBrush(Qt::NoBrush);
@@ -305,6 +331,15 @@ void Button::drawIcon(QPainter *painter) const
 //__________________________________________________________________
 QColor Button::foregroundColor() const
 {
+    if (customArchColor(type()).isValid()) {
+        if (!isHovered() && !isPressed()) {
+            return QColor();
+        }
+        if (auto deco = qobject_cast<Decoration *>(decoration())) {
+            return deco->titleBarColor();
+        }
+    }
+
     auto d = qobject_cast<Decoration *>(decoration());
     if (!d) {
         return QColor();
@@ -334,6 +369,26 @@ QColor Button::foregroundColor() const
 //__________________________________________________________________
 QColor Button::backgroundColor() const
 {
+    const QColor base = customArchColor(type());
+    if (base.isValid()) {
+        const float hue = base.hslHueF(), sat = base.hslSaturationF(), light = base.lightnessF();
+        if (isPressed()) {
+            return QColor::fromHslF(hue, sat * 0.5f, light * 0.92f);
+        }
+        // Fenêtre sans focus : pastilles grises, couleur au survol
+        if (!isHovered() && !decoration()->window()->isActive()) {
+            if (auto deco = qobject_cast<Decoration *>(decoration())) {
+                QColor idle(deco->fontColor());
+                idle.setAlphaF(0.3);
+                return idle;
+            }
+        }
+        if (isHovered()) {
+            return QColor::fromHslF(hue, qMin(1.0f, sat * 1.35f), light * 0.97f);
+        }
+        return base;
+    }
+
     auto d = qobject_cast<Decoration *>(decoration());
     if (!d) {
         return QColor();

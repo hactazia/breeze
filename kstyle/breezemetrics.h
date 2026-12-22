@@ -51,13 +51,13 @@ struct Metrics {
 
     // menu items
     static constexpr int Menu_FrameWidth = 0;
-    static constexpr int MenuItem_MarginWidth = 4;
+    static constexpr int MenuItem_MarginWidth = 8;
     static constexpr int MenuItem_HighlightGap = 4;
     static constexpr int MenuItem_ExtraLeftMargin = 4;
-    static constexpr int MenuItem_MarginHeight = 4;
-    static constexpr int MenuItem_ItemSpacing = 2;
+    static constexpr int MenuItem_MarginHeight = 6;
+    static constexpr int MenuItem_ItemSpacing = 10;
     static constexpr int MenuItem_AcceleratorSpace = 16;
-    static constexpr int MenuItem_TextLeftMargin = 8;
+    static constexpr int MenuItem_TextLeftMargin = 4;
 
     // combobox
     static constexpr int ComboBox_FrameWidth = 6;
