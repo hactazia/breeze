@@ -213,7 +213,7 @@ void Button::drawIcon(QPainter *painter) const
                 QPainterPath back;
                 back.moveTo(6.5, 4.2);
                 back.lineTo(12.3, 4.2);
-                back.quadraticCurveTo(13.8, 4.2, 13.8, 5.7);
+                back.quadTo(13.8, 4.2, 13.8, 5.7);
                 back.lineTo(13.8, 11.5);
                 painter->drawPath(back);
                 painter->drawRoundedRect(QRectF(4.2, 6.4, 7.6, 7.6), 1.5, 1.5);
