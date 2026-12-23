@@ -207,20 +207,25 @@ void Button::drawIcon(QPainter *painter) const
         }
 
         case DecorationButtonType::Maximize: {
+            // custom-arch : carré arrondi (comme la barre de titre de Firefox),
+            // et deux carrés superposés une fois la fenêtre agrandie.
             if (isChecked()) {
-                pen.setJoinStyle(Qt::RoundJoin);
-                painter->setPen(pen);
-
-                painter->drawPolygon(QVector<QPointF>{QPointF(4, 9), QPointF(9, 4), QPointF(14, 9), QPointF(9, 14)});
-
+                QPainterPath back;
+                back.moveTo(6.5, 4.2);
+                back.lineTo(12.3, 4.2);
+                back.quadraticCurveTo(13.8, 4.2, 13.8, 5.7);
+                back.lineTo(13.8, 11.5);
+                painter->drawPath(back);
+                painter->drawRoundedRect(QRectF(4.2, 6.4, 7.6, 7.6), 1.5, 1.5);
             } else {
-                painter->drawPolyline(QVector<QPointF>{QPointF(4, 11), QPointF(9, 6), QPointF(14, 11)});
+                painter->drawRoundedRect(QRectF(4.4, 4.4, 9.2, 9.2), 1.6, 1.6);
             }
             break;
         }
 
         case DecorationButtonType::Minimize: {
-            painter->drawPolyline(QVector<QPointF>{QPointF(4, 7), QPointF(9, 12), QPointF(14, 7)});
+            // custom-arch : trait horizontal (au lieu du chevron)
+            painter->drawLine(QPointF(4.6, 9), QPointF(13.4, 9));
             break;
         }
 
